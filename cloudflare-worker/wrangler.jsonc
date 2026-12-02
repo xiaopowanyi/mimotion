@@ -1,0 +1,13 @@
+{
+  "name": "mimotion-scheduler",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-02",
+  "triggers": {
+    "crons": ["32 4,7,10,13 * * *"]
+  },
+  "vars": {
+    "GITHUB_REPOSITORY": "YOUR_GITHUB_USERNAME/mimotion",
+    "GITHUB_WORKFLOW_FILE": "run_cloudflare.yml",
+    "GITHUB_REF": "master"
+  }
+}

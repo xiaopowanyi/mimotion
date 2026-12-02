@@ -23,7 +23,7 @@
 
 ### 如果觉得好用，请给一个免费的[star](https://github.com/TonyJiangWJ/mimotion/)吧
 
-## Github Actions 部署指南
+## GitHub Actions + Cloudflare Worker 部署指南
 
 ### 一、Fork 此仓库，然后创建token
 
@@ -34,18 +34,18 @@
 - 填写token的名称，用于自己区别干嘛用的。
 - 选择token有效期，最大时长为1年。一年后需要重新续期或重建，唯一缺点
 - `Repository access` 选择 `Only select repositories` 勾选自己fork后的仓库，下拉可搜索：输入 mimotion 进行检索
-- 点击 `Repository permissions` 展开菜单，并勾选以下四个权限即可，其他的可以不勾选
-    - `Actions` Access: `Read and write` 用于获取Actions的权限
-    - `Contents` Access: `Read and write` 用于更新定时任务和日志文件的权限
+- 点击 `Repository permissions` 展开菜单，并勾选以下权限即可，其他的可以不勾选
+    - `Contents` Access: `Read and write`，供 GitHub Actions checkout 并保存运行时更新的文件
     - `Metadata` Access: `Read-only` 这个自带的必选
-    - `Workflows` Access: `Read and write` 获取用于更新 `.github/workflow` 下文件的权限
+
+这个 `PAT` 供 GitHub Actions checkout 和保存文件使用。Cloudflare Worker 调度所用的 GitHub token 在下文单独创建。
 
 #### 你也可以创建更大权限的不限时token
 
 - 建议使用上面的小权限token，这个token无法指定某一个仓库的权限，也就是token一旦泄露将有可能导致其他人直接自由访问和修改你的所有仓库代码
 - 前往[https://github.com/settings/tokens/new](https://github.com/settings/tokens/new)创建
 - 填写token名称，选择有效期
-- `Select scopes` 勾选 `repo` 和 `workflow` 即可
+- `Select scopes` 勾选 `repo` 即可
 
 #### 创建完毕后点击最底下的 `Generate token` 即可生成token，复制token并自己保存一下以备后续使用，关闭当前页面后将无法再看到它。
 
@@ -127,41 +127,38 @@
 
 #### 注意 **#** 分隔的账号和密码数量必须匹配，否则将跳过执行
 
-### 四、自定义启动时间
+### 四、通过 Cloudflare Worker 设置定时触发
 
-#### 两种方式自定义启动时间
+Cloudflare Worker 按时触发新的 GitHub Actions workflow。新 workflow 在 GitHub runner 上运行 `main_cloudflare.py`，再由它调用原有 `main.py`。历史的 `run.yml` 和 `main.py` 保留，不改内容。
 
-##### 1、添加名为 `CRON_HOURS` 的Variables变量 `Settings-->Secrets and variables-->Actions-->New repository variables` 注意不是Secret
+#### 1、配置 Worker 和仓库
 
--
-快捷跳转地址 [https://github.com/${你的github用户名}/mimotion/settings/variables/actions](../../settings/variables/actions)
-    - 填写自动执行的时间，单位为小时，此处需要设置UTC时间，例如设置 `0,2,4,6,8,14` 则会在北京时间 `8,10,12,14,16,22` 点触发执行
-- 添加完成后可以在Actions中手动触发：`Random Cron` 来触发替换，或者等下一次定时执行时它将会自动替换。
+- 打开 `cloudflare-worker/wrangler.jsonc`，将 `name` 改成你在 Cloudflare 已创建的 Worker 名称，避免部署到另一个 Worker。
+- 将 `GITHUB_REPOSITORY` 改为自己 fork 的仓库，格式为 `GitHub用户名/mimotion`。
+- 默认工作流文件是 `run_cloudflare.yml`，分支是 `master`。如果仓库默认分支不同，请同步修改 `GITHUB_REF`，并确保新 workflow 中保存文件的步骤也推送到该分支。
 
-##### 2、编辑 **.github/workflows/run.yml** 中的cron表达式
+#### 2、为 Worker 创建 GitHub 调度令牌
 
-- cron表达式格式如下: `分 小时 日期 月份 年份`
-- github actions中执行时间为UTC时间，即**北京时间-8**，如果需要每天`8，10，12，14，16，22`
-  点执行，则设置cron为`0 0,2,4,6,8,14 * * *`
+- 创建一个 Fine-grained personal access token，只授权自己的 mimotion 仓库，并授予 `Actions: Read and write` 权限；`Metadata: Read-only` 保持默认即可。
+- 在项目根目录执行 `npx wrangler secret put GITHUB_TOKEN --config cloudflare-worker/wrangler.jsonc`，按提示粘贴令牌。也可以在 Cloudflare Worker 的 `Settings -> Variables and Secrets` 中添加名为 `GITHUB_TOKEN` 的 Secret。
+- 这个令牌只供 Cloudflare Worker 调用 workflow dispatch API。不要把令牌写进 `wrangler.jsonc` 或提交到仓库。
 
-  ```yaml
-  on:
-    schedule:
-      - cron: '0 0,2,4,6,8,14 * * *'
-  ```
+#### 3、设置执行时间并部署
 
-- **注意** 如果已添加 `CRON_HOURS` 变量，则修改此文件的cron表达式会失效，在下次执行 `Random Cron`
-  后表达式中小时的部分会被覆盖为 `CRON_HOURS` 配置的值
+- 在 `cloudflare-worker/wrangler.jsonc` 的 `triggers.crons` 中修改 cron 表达式，格式为 `分 时 日 月 星期`，时间按 UTC 计算。
+- 当前默认值 `32 4,7,10,13 * * *` 对应北京时间每天 `12:32、15:32、18:32、21:32`。例如要在北京时间 `8、10、12、14、16、22` 点执行，可改为 `0 0,2,4,6,8,14 * * *`。
+- 执行 `npx wrangler deploy --config cloudflare-worker/wrangler.jsonc` 部署。Cron 配置变更传播到 Cloudflare 网络可能需要最多 15 分钟。
+- 在 GitHub Actions 中禁用旧的 `刷步数`（`run.yml`）workflow；保留文件即可。`Cloudflare 刷步数` 的定时调用由 Worker 发起，手动调试仍可从 Actions 执行。
+- Worker 会把计划触发时间传给 `main_cloudflare.py`。它临时更新运行时的 `cron_change_time` 记录并在执行后还原，因此 `PUSH_PLUS_HOUR` 仍按计划触发的北京时间判断，旧 Python 文件不需要修改。
 
-- 注意以上两种方式二选一即可，推荐直接使用方式1，变量值填写的是逗号分隔的数字，别乱填别的报错别找我！
-- github actions 0点为执行高峰，排队可能会延后一两小时才执行，建议直接从2开始
+Cloudflare Cron Trigger 以 UTC 调度，且 Worker 需要包含 `scheduled()` handler。配置说明见 [Cloudflare Cron Triggers 文档](https://developers.cloudflare.com/workers/configuration/cron-triggers/)。
 
 ### 五、手动触发测试工作流
 
-- 前往Actions,左侧选择 `刷步数`
-  ，快捷链接：[https://github.com/${你的github用户名}/mimotion/actions/workflows/run.yml](../../actions/workflows/run.yml)
+- 前往 Actions，左侧选择 `Cloudflare 刷步数`
+  ，快捷链接：[Cloudflare 刷步数](../../actions/workflows/run_cloudflare.yml)
 - 新fork的仓库默认未启用工作流，进入Actions后点击 `I understand my workflows, go ahead and enable them`
-  启用，然后左侧选择 `刷步数` 之后，再点击 `enable workflow` 启用工作流。请确保开启工作流，否则不会定时执行。
+  启用，然后左侧选择 `Cloudflare 刷步数` 之后，再点击 `enable workflow` 启用工作流。请确保工作流已启用，否则 Worker 无法触发它。
 - 点击右侧的`Run workflow`触发执行，触发后刷新即可查看执行记录。验证是否正确配置并执行刷步数。
 
 ### 六、感谢列表
@@ -194,14 +191,11 @@
 
 ## 注意事项
 
-1. 默认每天运行6+次，由run.yml中的cron控制，分钟为随机值，执行后自动更新分钟值，随机后可能当前整点二次执行，例如：8:
-   05分执行后，分钟值随机为50，则会在8:50再次执行。
-
-- 如果配置了 `CRON_HOURS` Variable变量，则脚本将自动判断，例如8:05分执行后，将从小时中剔除8，即8:00-8:59都不会再重复执行，避免随机的步数混乱。
+1. 定时触发由 Cloudflare Worker 的 Cron Trigger 控制。默认每天执行4次；表达式和 UTC/北京时间换算见上文。
 
 2. 多账户的数量和密码请一定要对上 不然无法使用!!!
 
-3. 启动时间得是UTC时间!
+3. Cloudflare Cron Trigger 的时间按 UTC 设置；北京时间比 UTC 快 8 小时。
 
 4. 如果支付宝没有更新步数，到小米运动->设置->账号->注销账号->清空数据，然后重新登录，重新绑定第三方。建议去开头提到的网站测试账号是否正常
 
@@ -214,37 +208,20 @@
 8. 最大步数和最小步数随着时间增长，10点执行时范围为10/22 \* 18000 ~ 10/22 \* 25000：8181 ~
    11363，以此类推，在北京时间22点达到最大值，即22点执行时随机步数的范围为18000-25000之间。要修改这个范围可以修改CONFIG中的MIN_STEP和MAX_STEP。
 
-9. cron的执行根据github actions的资源进行排队，并不是百分百按指定的时间进行运行，请知悉。
+9. Worker 会在设置的时间触发 GitHub Actions，但 GitHub runner 可能排队，因此 Python 程序不一定在该分钟立即开始执行。
 
 10. 新版本接口有限制，同ip登录过多账号可能会429，请自行测试。
 
 ### 查看执行记录
 
 - 前往 [Actions](../../actions) 可以查看所有工作流的执行历史
-    - `刷步数 #41: Scheduled` 代表是定时任务触发，`刷步数 #33: Manually run by xxx` 代表手动触发
-- 点击其中一条记录，可以查看执行详情，这里以 `刷步数` 为例：
+    - Cloudflare Worker 和页面上的 `Run workflow` 都通过 `workflow_dispatch` 启动；Worker 的触发记录还可以在 Cloudflare Worker 日志中查看。
+- 点击其中一条记录，可以查看执行详情，这里以 `Cloudflare 刷步数` 为例：
     - 详情界面 `Jobs` 可以查看到一个 `build` ，点击它查看执行步骤
     - 执行步骤中主要关注 `开始` ，点击 `开始` 展开详情
     - 展开后便可以查看到执行日志，如果执行成功，则会显示每个账号当前随机的步数是多少
     - 如果执行失败，则需要根据实际情况分析具体失败原因
-- 对于随机Cron的工作流 `Random Cron`，它会在 `刷步数` 执行成功后触发，执行后会更新cron表达式创建随机的分钟值，然后提交到git仓库。这一步失败的主要原因有：
-    - `PAT` Secret变量，也就是个人token设置的不正确
-    - `CRON_HOURS` Variable变量设置的不正确，需要逗号分隔的小时字符串例如：`1,3,4,5,6,7` 。不要添加奇奇怪怪的东西
-    - 其他请见执行日志
-- 随机Cron运行完毕后可以查看 `cron_change_time` 文件的内容，记录了触发方式、当前触发时间、cron表达式信息、下一次定时触发时间等信息，示例如下：
-  ```log
-  trigger by: workflow_run
-  current system time:
-  UTC: 23-06-03 12:56:53
-  北京时间: 23-06-03 20:56:53
-  current cron:
-  UTC时间: '48 1,4,7,10,12,14 * * *'
-  北京时间: '48 9,12,15,18,20,22 * * *'
-  next cron:
-  UTC时间: '37 1,4,7,10,12,14 * * *'
-  北京时间: '37 9,12,15,18,20,22 * * *'
-  next exec time: UTC(14:37) 北京时间(22:37)
-  ```
+- 如果 Worker 没有触发 Actions，请先查看 Cloudflare Worker 日志；`401/403` 通常表示 `GITHUB_TOKEN` 权限或有效期有问题，`404` 请检查 `GITHUB_REPOSITORY`、`GITHUB_WORKFLOW_FILE` 和 `GITHUB_REF`。
 
 ## 本地开发
 

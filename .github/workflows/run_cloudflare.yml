@@ -1,0 +1,45 @@
+name: Cloudflare 刷步数
+
+on:
+  workflow_dispatch:
+    inputs:
+      scheduled_at:
+        description: Scheduled UTC time sent by the Cloudflare Worker
+        required: false
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout codes
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.PAT }}
+      - name: Update system and install zsh
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get install zsh -y
+
+      - name: 初始化Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - name: 开始
+        env:
+          CONFIG: ${{ secrets.CONFIG }}
+          AES_KEY: ${{ secrets.AES_KEY }}
+          SCHEDULED_AT: ${{ github.event.inputs.scheduled_at }}
+        run: |
+          pip3 install -r requirements.txt
+          python3 main_cloudflare.py
+
+      - name: persist tokens
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add .
+          git commit -m "persist tokens trigger by ${{ github.event_name }}"
+          git push origin master
